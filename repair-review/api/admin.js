@@ -1,0 +1,100 @@
+module.exports = async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
+
+  const pin = process.env.ADMIN_PIN;
+  const supabaseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!pin || !supabaseUrl || !supabaseKey) {
+    console.error('Admin API: Missing environment variables');
+    return res.status(500).json({ error: 'Missing Vercel environment variables.' });
+  }
+  if (req.headers['x-admin-pin'] !== pin) return res.status(401).json({ error: 'Incorrect admin PIN.' });
+
+  const headers = {
+    apikey: supabaseKey,
+    Authorization: `Bearer ${supabaseKey}`,
+    'Content-Type': 'application/json'
+  };
+  async function supabaseRequest(path, options = {}) {
+    const response = await fetch(`${supabaseUrl}${path}`, {
+      ...options,
+      headers: { ...headers, ...(options.headers || {}) }
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      console.error('Supabase HTTP error:', response.status, text);
+      throw new Error(`Supabase error ${response.status}: ${text}`);
+    }
+    return text ? JSON.parse(text) : null;
+  }
+  const fromDb = row => ({
+    id: row.id,
+    name: row.title || '',
+    photo: row.image_url || '',
+    ingredients: Array.isArray(row.ingredients) ? row.ingredients.join('\n') : (row.ingredients || ''),
+    method: Array.isArray(row.instructions) ? row.instructions.join('\n') : (row.instructions || ''),
+    note: row.kitchen_note || ''
+  });
+  const toDb = recipe => ({
+    title: String(recipe.name || '').trim(),
+    category: String(recipe.category || 'Resipi').trim(),
+    description: String(recipe.description || '').trim(),
+    image_url: recipe.photo || '',
+    ingredients: Array.isArray(recipe.ingredients) ? recipe.ingredients : String(recipe.ingredients || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+    instructions: Array.isArray(recipe.method) ? recipe.method : String(recipe.method || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+    kitchen_note: recipe.note || '',
+    updated_at: new Date().toISOString()
+  });
+
+  try {
+    const body = req.body || {};
+    if (body.action === 'check') return res.status(200).json({ ok: true });
+
+    if (body.action === 'list') {
+      const rows = await supabaseRequest('/rest/v1/recipes?select=*&order=title.asc');
+      return res.status(200).json({ recipes: (rows || []).map(fromDb) });
+    }
+
+    if (body.action === 'save') {
+      const recipe = body.recipe;
+      if (!recipe || !String(recipe.name || '').trim()) return res.status(400).json({ error: 'Recipe name required.' });
+      const row = toDb(recipe);
+      let path = '/rest/v1/recipes';
+      let method = 'POST';
+      if (recipe.id) {
+        path += `?id=eq.${encodeURIComponent(recipe.id)}`;
+        method = 'PATCH';
+      }
+      await supabaseRequest(path, { method, headers: { Prefer: 'return=minimal' }, body: JSON.stringify(row) });
+      return res.status(200).json({ ok: true });
+    }
+
+    if (body.action === 'delete') {
+      if (!body.id) return res.status(400).json({ error: 'Recipe ID required.' });
+      await supabaseRequest(`/rest/v1/recipes?id=eq.${encodeURIComponent(body.id)}`, {
+        method: 'DELETE', headers: { Prefer: 'return=minimal' }
+      });
+      return res.status(200).json({ ok: true });
+    }
+
+    if (body.action === 'upload') {
+      if (!body.base64 || !body.mimeType || !body.mimeType.startsWith('image/')) {
+        return res.status(400).json({ error: 'Valid image required.' });
+      }
+      const ext = (body.fileName || 'photo.jpg').split('.').pop().replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
+      const storagePath = `zyra/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const bytes = Buffer.from(body.base64, 'base64');
+      const response = await fetch(`${supabaseUrl}/storage/v1/object/recipe-images/${storagePath}`, {
+        method: 'POST',
+        headers: { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}`, 'Content-Type': body.mimeType, 'x-upsert': 'true' },
+        body: bytes
+      });
+      if (!response.ok) throw new Error(`Storage error ${response.status}: ${await response.text()}`);
+      return res.status(200).json({ url: `${supabaseUrl}/storage/v1/object/public/recipe-images/${storagePath}` });
+    }
+    return res.status(400).json({ error: 'Unknown action.' });
+  } catch (error) {
+    console.error('Admin API FAILED:', error.stack || error.message || error);
+    return res.status(500).json({ error: error.message || 'Server error' });
+  }
+};
