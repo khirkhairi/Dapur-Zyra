@@ -1,9 +1,4 @@
 {
-  "functions": {
-    "functions/api/admin.js": {
-      "maxDuration": 30
-    }
-  },
   "headers": [
     {
       "source": "/(.*)",
