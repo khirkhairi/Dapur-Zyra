@@ -55,6 +55,18 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({ recipes: (rows || []).map(fromDb) });
     }
 
+    if (body.action === 'seed') {
+      const recipes = Array.isArray(body.recipes) ? body.recipes : [];
+      if (!recipes.length) return res.status(400).json({ error: 'No bundled recipes supplied.' });
+      const existing = await supabaseRequest('/rest/v1/recipes?select=id&limit=1');
+      if (existing && existing.length) return res.status(409).json({ error: 'Recipe table is not empty; refusing to seed duplicates.' });
+      const rows = recipes.filter(r => r && String(r.name || '').trim()).map(toDb);
+      const inserted = await supabaseRequest('/rest/v1/recipes', {
+        method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(rows)
+      });
+      return res.status(200).json({ ok: true, count: Array.isArray(inserted) ? inserted.length : rows.length });
+    }
+
     if (body.action === 'save') {
       const recipe = body.recipe;
       if (!recipe || !String(recipe.name || '').trim()) return res.status(400).json({ error: 'Recipe name required.' });
