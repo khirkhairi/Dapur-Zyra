@@ -4,76 +4,104 @@ module.exports = async function handler(req, res) {
   }
 
   const pin = process.env.ADMIN_PIN;
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!pin || !url || !key) {
-    console.error('Admin API: Missing environment variables.');
+  if (!pin || !supabaseUrl || !supabaseKey) {
+    console.error('Admin API: Missing environment variables');
     return res.status(500).json({
       error: 'Missing Vercel environment variables.'
     });
   }
 
   if (req.headers['x-admin-pin'] !== pin) {
-    return res.status(401).json({ error: 'Incorrect admin PIN.' });
+    return res.status(401).json({
+      error: 'Incorrect admin PIN.'
+    });
   }
 
-  const { action, recipe, id, fileName, mimeType, base64 } = req.body || {};
-
-  console.log('Admin API action:', action);
+  const url = supabaseUrl.replace(/\/+$/, '');
 
   const headers = {
-    apikey: key,
-    Authorization: `Bearer ${key}`,
+    apikey: supabaseKey,
+    Authorization: `Bearer ${supabaseKey}`,
     'Content-Type': 'application/json'
   };
 
-  const call = async (path, options = {}) => {
-    console.log('Supabase request:', path);
+  async function supabaseRequest(path, options = {}) {
+    let response;
 
-    const r = await fetch(`${url}${path}`, {
-     let r;
-
-try {
-  r = await fetch(`${url}${path}`, {
-    ...options,
-    headers: { ...headers, ...(options.headers || {}) }
-  });
-} catch (e) {
-  console.error('Fetch cause:', e.cause);
-  console.error('Fetch error name:', e.name);
-  console.error('Fetch error message:', e.message);
-  console.error('Supabase URL:', url);
-  throw e;
-}
-
-    const body = await r.text();
-
-    if (!r.ok) {
-      console.error('Supabase response error:', r.status, body);
-      throw new Error(`Supabase ${r.status}: ${body}`);
+    try {
+      response = await fetch(`${url}${path}`, {
+        ...options,
+        headers: {
+          ...headers,
+          ...(options.headers || {})
+        }
+      });
+    } catch (error) {
+      console.error('Supabase fetch failed:', error.message);
+      console.error('Fetch cause:', error.cause);
+      throw new Error('Cannot connect to Supabase. Check the connection and URL.');
     }
 
-    return body ? JSON.parse(body) : null;
-  };
+    const responseText = await response.text();
+
+    if (!response.ok) {
+      console.error(
+        'Supabase HTTP error:',
+        response.status,
+        responseText
+      );
+
+      throw new Error(
+        `Supabase error ${response.status}: ${responseText}`
+      );
+    }
+
+    if (!responseText) {
+      return null;
+    }
+
+    try {
+      return JSON.parse(responseText);
+    } catch (error) {
+      console.error('Supabase returned invalid JSON:', responseText);
+      throw new Error('Supabase returned an invalid response.');
+    }
+  }
 
   try {
+    const body = req.body || {};
+
+    const action = body.action;
+    const recipe = body.recipe;
+    const id = body.id;
+    const fileName = body.fileName;
+    const mimeType = body.mimeType;
+    const base64 = body.base64;
+
+    console.log('Admin API action:', action);
+
+    // Check admin login
     if (action === 'check') {
       return res.status(200).json({ ok: true });
     }
 
+    // Load all recipes
     if (action === 'list') {
-      const recipes = await call(
+      const recipes = await supabaseRequest(
         '/rest/v1/recipes?select=*&order=name.asc'
       );
 
-      console.log('Recipe list loaded:', recipes.length);
-
-      return res.status(200).json({ recipes });
+      return res.status(200).json({
+        recipes: recipes || []
+      });
     }
 
+    // Add or update recipe
     if (action === 'save') {
-      if (!recipe?.name) {
+      if (!recipe || !recipe.name) {
         return res.status(400).json({
           error: 'Recipe name required.'
         });
@@ -88,77 +116,115 @@ try {
         updated_at: new Date().toISOString()
       };
 
-      const path = recipe.id
-        ? `/rest/v1/recipes?id=eq.${encodeURIComponent(recipe.id)}`
-        : '/rest/v1/recipes';
+      let path = '/rest/v1/recipes';
+      let method = 'POST';
 
-      await call(path, {
-        method: recipe.id ? 'PATCH' : 'POST',
-        headers: { Prefer: 'return=minimal' },
+      if (recipe.id) {
+        path += `?id=eq.${encodeURIComponent(recipe.id)}`;
+        method = 'PATCH';
+      }
+
+      await supabaseRequest(path, {
+        method,
+        headers: {
+          Prefer: 'return=minimal'
+        },
         body: JSON.stringify(row)
       });
 
       return res.status(200).json({ ok: true });
     }
 
+    // Delete recipe
     if (action === 'delete') {
-      await call(
+      if (!id) {
+        return res.status(400).json({
+          error: 'Recipe ID required.'
+        });
+      }
+
+      await supabaseRequest(
         `/rest/v1/recipes?id=eq.${encodeURIComponent(id)}`,
         {
           method: 'DELETE',
-          headers: { Prefer: 'return=minimal' }
+          headers: {
+            Prefer: 'return=minimal'
+          }
         }
       );
 
       return res.status(200).json({ ok: true });
     }
 
+    // Upload recipe image
     if (action === 'upload') {
-      if (!base64 || !mimeType?.startsWith('image/')) {
+      if (!base64 || !mimeType || !mimeType.startsWith('image/')) {
         return res.status(400).json({
           error: 'Valid image required.'
         });
       }
 
-      const ext = (fileName?.split('.').pop() || 'jpg')
+      const ext = (fileName || 'photo.jpg')
+        .split('.')
+        .pop()
         .replace(/[^a-z0-9]/gi, '')
-        .toLowerCase();
+        .toLowerCase() || 'jpg';
 
-      const path = `zyra/${Date.now()}.${ext}`;
-      const bytes = Buffer.from(base64, 'base64');
+      const storagePath = `zyra/${Date.now()}.${ext}`;
 
-      const r = await fetch(
-        `${url}/storage/v1/object/recipe-images/${path}`,
-        {
-          method: 'POST',
-          headers: {
-            apikey: key,
-            Authorization: `Bearer ${key}`,
-            'Content-Type': mimeType,
-            'x-upsert': 'true'
-          },
-          body: bytes
-        }
-      );
+      const imageBytes = Buffer.from(base64, 'base64');
 
-      if (!r.ok) {
-        const errorText = await r.text();
-        console.error('Storage upload error:', r.status, errorText);
-        throw new Error(`Storage ${r.status}: ${errorText}`);
+      let response;
+
+      try {
+        response = await fetch(
+          `${url}/storage/v1/object/recipe-images/${storagePath}`,
+          {
+            method: 'POST',
+            headers: {
+              apikey: supabaseKey,
+              Authorization: `Bearer ${supabaseKey}`,
+              'Content-Type': mimeType,
+              'x-upsert': 'true'
+            },
+            body: imageBytes
+          }
+        );
+      } catch (error) {
+        console.error('Image upload fetch failed:', error.message);
+        console.error('Fetch cause:', error.cause);
+        throw new Error('Cannot connect to Supabase Storage.');
+      }
+
+      if (!response.ok) {
+        const errorText = await response.text();
+
+        console.error(
+          'Storage upload error:',
+          response.status,
+          errorText
+        );
+
+        throw new Error(`Storage error ${response.status}: ${errorText}`);
       }
 
       return res.status(200).json({
-        url: `${url}/storage/v1/object/public/recipe-images/${path}`
+        url: `${url}/storage/v1/object/public/recipe-images/${storagePath}`
       });
     }
 
-    return res.status(400).json({ error: 'Unknown action.' });
+    return res.status(400).json({
+      error: 'Unknown action.'
+    });
 
-  } catch (e) {
-    console.error('Admin API FAILED:', action, e?.stack || e);
+  } catch (error) {
+    console.error(
+      'Admin API FAILED:',
+      error.stack || error.message || error
+    );
 
     return res.status(500).json({
-      error: e.message || 'Server error'
+      error: error.message || 'Server error'
     });
   }
-}
+};
