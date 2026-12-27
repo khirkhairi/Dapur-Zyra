@@ -65,8 +65,11 @@ module.exports = async function handler(req, res) {
         path += `?id=eq.${encodeURIComponent(recipe.id)}`;
         method = 'PATCH';
       }
-      await supabaseRequest(path, { method, headers: { Prefer: 'return=minimal' }, body: JSON.stringify(row) });
-      return res.status(200).json({ ok: true });
+      const saved = await supabaseRequest(path, { method, headers: { Prefer: 'return=representation' }, body: JSON.stringify(row) });
+      if (recipe.id && (!Array.isArray(saved) || saved.length === 0)) {
+        return res.status(404).json({ error: 'Recipe not found. Nothing was updated.' });
+      }
+      return res.status(200).json({ ok: true, id: saved?.[0]?.id || recipe.id || null });
     }
 
     if (body.action === 'delete') {
@@ -80,6 +83,13 @@ module.exports = async function handler(req, res) {
     if (body.action === 'upload') {
       if (!body.base64 || !body.mimeType || !body.mimeType.startsWith('image/')) {
         return res.status(400).json({ error: 'Valid image required.' });
+      }
+      // Keep decoded image payload safely below typical serverless request limits.
+      if (body.base64.length > 2_000_000) {
+        return res.status(413).json({ error: 'Image is too large. Please choose a smaller photo or use the image compressor.' });
+      }
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body.base64)) {
+        return res.status(400).json({ error: 'Image data is not valid Base64.' });
       }
       const ext = (body.fileName || 'photo.jpg').split('.').pop().replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
       const storagePath = `zyra/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
