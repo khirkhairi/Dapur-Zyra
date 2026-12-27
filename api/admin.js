@@ -32,9 +32,20 @@ export default async function handler(req, res) {
     console.log('Supabase request:', path);
 
     const r = await fetch(`${url}${path}`, {
-      ...options,
-      headers: { ...headers, ...(options.headers || {}) }
-    });
+     let r;
+
+try {
+  r = await fetch(`${url}${path}`, {
+    ...options,
+    headers: { ...headers, ...(options.headers || {}) }
+  });
+} catch (e) {
+  console.error('Fetch cause:', e.cause);
+  console.error('Fetch error name:', e.name);
+  console.error('Fetch error message:', e.message);
+  console.error('Supabase URL:', url);
+  throw e;
+}
 
     const body = await r.text();
 
