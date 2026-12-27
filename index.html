@@ -259,4 +259,31 @@ module.exports = async function handler(req, res) {
   }
 };
 </script>
+
+<script>
+/* Public recipe menu reads the same Supabase table as Admin Recipe Management. */
+async function dzSyncPublicRecipes(){
+  try{
+    const response=await fetch(DZ_SUPABASE_URL+"/rest/v1/recipes?select=*&order=title.asc",{
+      headers:{apikey:DZ_SUPABASE_KEY,Authorization:"Bearer "+DZ_SUPABASE_KEY}
+    });
+    if(!response.ok)throw new Error("Shared recipe list unavailable (HTTP "+response.status+").");
+    const rows=await response.json();
+    if(!Array.isArray(rows))throw new Error("Shared recipe data is invalid.");
+    recipes=rows.map(row=>({
+      id:row.id,
+      name:row.title||"",
+      photo:row.image_url||"",
+      ingredients:Array.isArray(row.ingredients)?row.ingredients.join("\\n"):(row.ingredients||""),
+      method:Array.isArray(row.instructions)?row.instructions.join("\\n"):(row.instructions||""),
+      note:row.kitchen_note||""
+    })).filter(recipe=>recipe.name);
+    render();
+    console.info("Dapur Zyra: public menu synced with Supabase",recipes.length);
+  }catch(error){
+    console.warn("Dapur Zyra: using local/bundled recipes because shared sync failed",error);
+  }
+}
+document.addEventListener("DOMContentLoaded",dzSyncPublicRecipes);
+</script>
 </body></html>
