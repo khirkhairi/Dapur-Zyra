@@ -1,14 +1,20 @@
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
-  const pin = process.env.ADMIN_PIN;
+  const supabasePublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
   const supabaseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!pin || !supabaseUrl || !supabaseKey) {
+  if (!supabasePublishableKey || !supabaseUrl || !supabaseKey) {
     console.error('Admin API: Missing environment variables');
     return res.status(500).json({ error: 'Missing Vercel environment variables.' });
   }
-  if (req.headers['x-admin-pin'] !== pin) return res.status(401).json({ error: 'Incorrect admin PIN.' });
+  const authHeader = req.headers.authorization || '';
+  const accessToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+  if (!accessToken) return res.status(401).json({ error: 'Please sign in with Supabase Auth.' });
+  const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, { headers: { apikey: supabasePublishableKey, Authorization: `Bearer ${accessToken}` } });
+  if (!authResponse.ok) return res.status(401).json({ error: 'Your session is invalid or expired. Please sign in again.' });
+  const authUser = await authResponse.json();
+  if (authUser?.app_metadata?.role !== 'admin') return res.status(403).json({ error: 'Admin access required. This account does not have the admin role.' });
 
   const headers = {
     apikey: supabaseKey,
