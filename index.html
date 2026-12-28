@@ -34,9 +34,10 @@
   <small>PRIVATE RECIPE MANAGEMENT</small><h2 id="adminHeading">ZyraJalal Admin</h2>
   <p id="adminIntro">Sign in to manage the family recipe collection.</p>
   <div id="adminLogin">
-   <label>Admin PIN<input id="adminPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" placeholder="Enter PIN" required></label>
-   <div class="admin-actions"><button onclick="adminSignIn()">Unlock admin</button></div>
-   <p class="admin-status">PIN access for ZyraJalal.</p>
+   <label>Administrator email<input id="adminEmail" type="email" autocomplete="username" placeholder="Admin email" required></label>
+   <label>Password<input id="adminPassword" type="password" autocomplete="current-password" placeholder="Password" required></label>
+   <div class="admin-actions"><button onclick="adminSignIn()">Sign in</button></div>
+   <p class="admin-status">Secure sign-in using Supabase Auth.</p>
   </div>
   <div id="adminPanel" class="hidden">
    <div class="admin-actions"><button onclick="adminAdd()">＋ Add recipe</button><button class="secondary" onclick="adminRefresh()">Refresh recipes</button><button class="secondary" onclick="adminSignOut()">Sign out</button></div>
@@ -113,33 +114,19 @@ $("search").addEventListener("input",render);load();
 </script>
 
 <script>
-/* Dapur Zyra Supabase integration. Public anon/publishable key only; never put service_role here. */
+/* Dapur Zyra Supabase Auth admin integration. Browser key is publishable only. */
 const DZ_SUPABASE_URL="https://yjmpfsdrftrrknnblijh.supabase.co";
 const DZ_SUPABASE_KEY="sb_publishable_q6EYXvVUtjSLohpQAdW-Cg_ZmCt5Cvp";
-let dzAdminPin="",dzRemote=[],dzEditId=null,dzPhotoUrl="";
-async function dzAdmin(action,payload={}){let res=await fetch("/api/admin",{method:"POST",headers:{"Content-Type":"application/json","x-admin-pin":dzAdminPin},body:JSON.stringify({action,...payload})});let data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.error||"Admin request failed");return data;}
+let dzSession=null,dzRemote=[],dzEditId=null,dzPhotoUrl="";
+async function dzAuth(path,payload){let res=await fetch(DZ_SUPABASE_URL+"/auth/v1/"+path,{method:"POST",headers:{apikey:DZ_SUPABASE_KEY,"Content-Type":"application/json"},body:JSON.stringify(payload)});let data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.msg||data.message||data.error_description||"Supabase sign-in failed");return data;}
+async function dzAdmin(action,payload={}){if(!dzSession?.access_token)throw new Error("Please sign in.");let res=await fetch("/api/admin",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+dzSession.access_token},body:JSON.stringify({action,...payload})});let data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.error||"Admin request failed");return data;}
 function openAdminLogin(){document.getElementById("adminModal").classList.remove("hidden");}
 function closeAdmin(){document.getElementById("adminModal").classList.add("hidden");}
 function dzStatus(s){document.getElementById("adminStatus").textContent=s;}
-async function adminSignIn(){dzAdminPin=document.getElementById("adminPin").value;document.getElementById("adminPin").value="";try{await dzAdmin("check");document.getElementById("adminLogin").classList.add("hidden");document.getElementById("adminPanel").classList.remove("hidden");await adminRefresh();}catch(e){dzAdminPin="";alert("PIN not accepted: "+e.message);}}
-async function adminSignOut(){dzAdminPin="";document.getElementById("adminPanel").classList.add("hidden");document.getElementById("adminLogin").classList.remove("hidden");}
+async function adminSignIn(){let email=document.getElementById("adminEmail").value.trim(),password=document.getElementById("adminPassword").value;if(!email||!password)return alert("Enter your admin email and password.");try{dzSession=await dzAuth("token?grant_type=password",{email,password});document.getElementById("adminPassword").value="";await dzAdmin("check");document.getElementById("adminLogin").classList.add("hidden");document.getElementById("adminPanel").classList.remove("hidden");await adminRefresh();}catch(e){dzSession=null;alert("Sign in failed: "+e.message);}}
+async function adminSignOut(){dzSession=null;document.getElementById("adminPanel").classList.add("hidden");document.getElementById("adminLogin").classList.remove("hidden");}
 function dzLocalPhoto(name){const key=String(name||"").trim().toLowerCase();const match=(Array.isArray(starter)?starter:[]).find(r=>String(r.name||"").trim().toLowerCase()===key);return match&&match.photo||"";}
-async function adminRefresh(){
-  try{
-    let data=await dzAdmin("list");
-    dzRemote=(data.recipes||[]).map(r=>({...r,photo:r.photo||dzLocalPhoto(r.name)}));
-    if(!dzRemote.length && Array.isArray(starter) && starter.length){
-      dzStatus("Database is empty. Importing the bundled family recipe collection…");
-      const recipes=starter.map(r=>({name:r.name,photo:r.photo||"",ingredients:r.ingredients||"",method:r.method||"",note:r.note||"",category:"Resipi"}));
-      const seeded=await dzAdmin("seed",{recipes});
-      data=await dzAdmin("list");
-      dzRemote=data.recipes||[];
-      dzStatus("Imported "+(seeded.count||dzRemote.length)+" recipes. Refreshing menu…");
-    }
-    document.getElementById("adminRecipeList").innerHTML=dzRemote.map((r,i)=>`<article class="admin-recipe-card" style="display:flex;gap:12px;align-items:center;padding:10px;margin:8px 0;border:1px solid #ded5c3;border-radius:14px;background:#fffdf5"><img src="${safe(r.photo||"https://placehold.co/120x90/e8dfce/365343?text=Recipe")}" alt="" style="width:90px;height:72px;object-fit:cover;border-radius:10px"><div style="flex:1;min-width:0"><b style="display:block;overflow-wrap:anywhere">${safe(r.name)}</b><small>Recipe menu</small><div id="adminEditSlot${i}"></div><div style="display:flex;gap:6px;margin-top:7px"><button type="button" onclick="adminEdit('${r.id}')">Edit</button><button type="button" onclick="adminDelete('${r.id}')">Delete</button></div></div></article>`).join("");
-    dzStatus("Loaded "+dzRemote.length+" shared recipes from Supabase.");
-  }catch(e){dzStatus("Could not load recipes: "+e.message);}
-}
+async function adminRefresh(){try{let data=await dzAdmin("list");dzRemote=(data.recipes||[]).map(r=>({...r,photo:r.photo||dzLocalPhoto(r.name)}));document.getElementById("adminRecipeList").innerHTML=dzRemote.map(r=>`<article class="admin-recipe-card" style="display:flex;gap:12px;align-items:center;padding:10px;margin:8px 0;border:1px solid #ded5c3;border-radius:14px;background:#fffdf5"><img src="${safe(r.photo||"https://placehold.co/120x90/e8dfce/365343?text=Recipe")}" alt="" style="width:90px;height:72px;object-fit:cover;border-radius:10px"><div style="flex:1;min-width:0"><b style="display:block;overflow-wrap:anywhere">${safe(r.name)}</b><small>Recipe menu</small><div style="display:flex;gap:6px;margin-top:7px"><button type="button" onclick="adminEdit('${r.id}')">Edit</button><button type="button" onclick="adminDelete('${r.id}')">Delete</button></div></div></article>`).join("");dzStatus("Loaded "+dzRemote.length+" shared recipes from Supabase.");}catch(e){dzStatus("Could not load recipes: "+e.message);}}
 function adminAdd(){dzEditId=null;dzPhotoUrl="";["adminName","adminIngredients","adminMethod","adminNote"].forEach(id=>document.getElementById(id).value="");document.getElementById("adminPhotoPreview").classList.add("hidden");document.getElementById("adminEditor").classList.remove("hidden");}
 function adminEdit(id){let r=dzRemote.find(x=>x.id===id);if(!r)return;dzEditId=id;dzPhotoUrl=r.photo||"";document.getElementById("adminName").value=r.name||"";document.getElementById("adminIngredients").value=r.ingredients||"";document.getElementById("adminMethod").value=r.method||"";document.getElementById("adminNote").value=r.note||"";let im=document.getElementById("adminPhotoPreview");im.src=dzPhotoUrl;im.classList.toggle("hidden",!dzPhotoUrl);let editor=document.getElementById("adminEditor");editor.classList.remove("hidden");let index=dzRemote.findIndex(x=>x.id===id);let slot=document.getElementById("adminEditSlot"+index);if(slot)slot.appendChild(editor);editor.scrollIntoView({behavior:"smooth",block:"start"});}
 function adminCancelEdit(){let editor=document.getElementById("adminEditor");editor.classList.add("hidden");document.getElementById("adminPanel").insertBefore(editor,document.getElementById("adminRecipeList"));dzEditId=null;document.getElementById("adminGallery").value="";document.getElementById("adminCamera").value="";}
@@ -149,119 +136,7 @@ async function adminDelete(id){if(!confirm("Delete this recipe from the shared s
 function dzPreview(file){if(!file)return;let u=URL.createObjectURL(file),im=document.getElementById("adminPhotoPreview");im.src=u;im.classList.remove("hidden");}
 document.getElementById("adminGallery").addEventListener("change",e=>dzPreview(e.target.files[0]));
 document.getElementById("adminCamera").addEventListener("change",e=>dzPreview(e.target.files[0]));
-module.exports = async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
-  const pin = process.env.ADMIN_PIN;
-  const supabaseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!pin || !supabaseUrl || !supabaseKey) {
-    console.error('Admin API: Missing environment variables');
-    return res.status(500).json({ error: 'Missing Vercel environment variables.' });
-  }
-  if (req.headers['x-admin-pin'] !== pin) return res.status(401).json({ error: 'Incorrect admin PIN.' });
-
-  const headers = {
-    apikey: supabaseKey,
-    Authorization: `Bearer ${supabaseKey}`,
-    'Content-Type': 'application/json'
-  };
-  async function supabaseRequest(path, options = {}) {
-    const response = await fetch(`${supabaseUrl}${path}`, {
-      ...options,
-      headers: { ...headers, ...(options.headers || {}) }
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      console.error('Supabase HTTP error:', response.status, text);
-      throw new Error(`Supabase error ${response.status}: ${text}`);
-    }
-    return text ? JSON.parse(text) : null;
-  }
-  const fromDb = row => ({
-    id: row.id,
-    name: row.title || '',
-    photo: row.image_url || '',
-    ingredients: Array.isArray(row.ingredients) ? row.ingredients.join('\n') : (row.ingredients || ''),
-    method: Array.isArray(row.instructions) ? row.instructions.join('\n') : (row.instructions || ''),
-    note: row.kitchen_note || ''
-  });
-  const toDb = recipe => ({
-    title: String(recipe.name || '').trim(),
-    category: String(recipe.category || 'Resipi').trim(),
-    description: String(recipe.description || '').trim(),
-    image_url: recipe.photo || '',
-    ingredients: Array.isArray(recipe.ingredients) ? recipe.ingredients : String(recipe.ingredients || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
-    instructions: Array.isArray(recipe.method) ? recipe.method : String(recipe.method || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
-    kitchen_note: recipe.note || '',
-    updated_at: new Date().toISOString()
-  });
-
-  try {
-    const body = req.body || {};
-    if (body.action === 'check') return res.status(200).json({ ok: true });
-
-    if (body.action === 'list') {
-      const rows = await supabaseRequest('/rest/v1/recipes?select=*&order=title.asc');
-      return res.status(200).json({ recipes: (rows || []).map(fromDb) });
-    }
-
-    if (body.action === 'save') {
-      const recipe = body.recipe;
-      if (!recipe || !String(recipe.name || '').trim()) return res.status(400).json({ error: 'Recipe name required.' });
-      const row = toDb(recipe);
-      let path = '/rest/v1/recipes';
-      let method = 'POST';
-      if (recipe.id) {
-        path += `?id=eq.${encodeURIComponent(recipe.id)}`;
-        method = 'PATCH';
-      }
-      const saved = await supabaseRequest(path, { method, headers: { Prefer: 'return=representation' }, body: JSON.stringify(row) });
-      if (recipe.id && (!Array.isArray(saved) || saved.length === 0)) {
-        return res.status(404).json({ error: 'Recipe not found. Nothing was updated.' });
-      }
-      return res.status(200).json({ ok: true, id: saved?.[0]?.id || recipe.id || null });
-    }
-
-    if (body.action === 'delete') {
-      if (!body.id) return res.status(400).json({ error: 'Recipe ID required.' });
-      await supabaseRequest(`/rest/v1/recipes?id=eq.${encodeURIComponent(body.id)}`, {
-        method: 'DELETE', headers: { Prefer: 'return=minimal' }
-      });
-      return res.status(200).json({ ok: true });
-    }
-
-    if (body.action === 'upload') {
-      if (!body.base64 || !body.mimeType || !body.mimeType.startsWith('image/')) {
-        return res.status(400).json({ error: 'Valid image required.' });
-      }
-      // Keep decoded image payload safely below typical serverless request limits.
-      if (body.base64.length > 2_000_000) {
-        return res.status(413).json({ error: 'Image is too large. Please choose a smaller photo or use the image compressor.' });
-      }
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body.base64)) {
-        return res.status(400).json({ error: 'Image data is not valid Base64.' });
-      }
-      const ext = (body.fileName || 'photo.jpg').split('.').pop().replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
-      const storagePath = `zyra/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const bytes = Buffer.from(body.base64, 'base64');
-      const response = await fetch(`${supabaseUrl}/storage/v1/object/recipe-images/${storagePath}`, {
-        method: 'POST',
-        headers: { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}`, 'Content-Type': body.mimeType, 'x-upsert': 'true' },
-        body: bytes
-      });
-      if (!response.ok) throw new Error(`Storage error ${response.status}: ${await response.text()}`);
-      return res.status(200).json({ url: `${supabaseUrl}/storage/v1/object/public/recipe-images/${storagePath}` });
-    }
-    return res.status(400).json({ error: 'Unknown action.' });
-  } catch (error) {
-    console.error('Admin API FAILED:', error.stack || error.message || error);
-    return res.status(500).json({ error: error.message || 'Server error' });
-  }
-};
-</script>
-
-<script>
 /* Public recipe menu reads the same Supabase table as Admin Recipe Management. */
 async function dzSyncPublicRecipes(){
   try{
