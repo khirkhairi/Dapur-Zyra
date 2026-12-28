@@ -54,6 +54,46 @@ module.exports = async function handler(req, res) {
 
   try {
     const body = req.body || {};
+    if (body.action === 'user-invite') {
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+        return res.status(400).json({ error: 'Enter a valid email address.' });
+      }
+      const invited = await supabaseRequest('/auth/v1/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      if (!invited?.id) return res.status(502).json({ error: 'Invitation was not created.' });
+      // Assign the trusted admin role only from this server after successful invite.
+      await supabaseRequest('/auth/v1/admin/users/' + encodeURIComponent(invited.id), {
+        method: 'PUT',
+        body: JSON.stringify({ app_metadata: { ...(invited.app_metadata || {}), role: 'admin' } })
+      });
+      return res.status(200).json({ ok: true, email, id: invited.id });
+    }
+
+    if (body.action === 'users-list') {
+      const data = await supabaseRequest('/auth/v1/admin/users?page=1&per_page=100');
+      const users = (data?.users || []).map(user => ({
+        id: user.id,
+        email: user.email || '',
+        role: user.app_metadata?.role === 'admin' ? 'admin' : 'user',
+        confirmed: Boolean(user.email_confirmed_at || user.confirmed_at),
+        created_at: user.created_at || null,
+        last_sign_in_at: user.last_sign_in_at || null
+      }));
+      return res.status(200).json({ users });
+    }
+
+    if (body.action === 'user-delete') {
+      const id = String(body.id || '').trim();
+      if (!id) return res.status(400).json({ error: 'User ID required.' });
+      if (id === authUser.id) return res.status(400).json({ error: 'You cannot remove your own account.' });
+      await supabaseRequest('/auth/v1/admin/users/' + encodeURIComponent(id), { method: 'DELETE' });
+      return res.status(200).json({ ok: true });
+    }
+
     if (body.action === 'check') return res.status(200).json({ ok: true });
 
     if (body.action === 'list') {
