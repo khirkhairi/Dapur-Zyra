@@ -54,7 +54,26 @@ module.exports = async function handler(req, res) {
 
   try {
     const body = req.body || {};
-    if (body.action === 'check') return res.status(200).json({ ok: true });
+    if (body.action === 'check') return res.status(200).json({ ok: true });\n\n    if (body.action === 'users-list') {
+      const users = await supabaseRequest('/auth/v1/admin/users?page=1&per_page=100');
+      return res.status(200).json({ users: (users.users || []).map(u => ({ id: u.id, email: u.email, created_at: u.created_at, last_sign_in_at: u.last_sign_in_at, role: u.app_metadata?.role || 'user' })) });
+    }
+
+    if (body.action === 'user-invite') {
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+      const invited = await supabaseRequest('/auth/v1/invite', { method: 'POST', body: JSON.stringify({ email, app_metadata: { role: 'admin' } }) });
+      if (invited?.id) await supabaseRequest('/auth/v1/admin/users/' + encodeURIComponent(invited.id), { method: 'PUT', body: JSON.stringify({ app_metadata: { role: 'admin' } }) });
+      return res.status(200).json({ ok: true, email });
+    }
+
+    if (body.action === 'user-delete') {
+      if (!body.id || body.id === authUser.id) return res.status(400).json({ error: 'You cannot remove your own account.' });
+      await supabaseRequest('/auth/v1/admin/users/' + encodeURIComponent(body.id), { method: 'DELETE' });
+      return res.status(200).json({ ok: true });
+    }
+
+
 
     if (body.action === 'list') {
       const rows = await supabaseRequest('/rest/v1/recipes?select=*&order=title.asc');
